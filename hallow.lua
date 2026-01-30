@@ -35,15 +35,9 @@ local AUTOTELEPORT_PLACE_ID = 8811271345
 -- Platform position and settings
 local PLATFORM_POSITION = Vector3.new(-13, 1079, -277)
 local PLATFORM_SIZE = Vector3.new(20, 5, 20)  -- 20x20 platform
-local PLATFORM_TELEPORT_HEIGHT = 5  -- Teleport above platform
-local PLATFORM_CHECK_INTERVAL = 2  -- Check less frequently
-
--- Pre-calculate platform bounds for optimized position checking
-local PLATFORM_HALF_SIZE = PLATFORM_SIZE / 2
-local PLATFORM_BOUNDS = {
-    min = PLATFORM_POSITION - PLATFORM_HALF_SIZE,
-    max = PLATFORM_POSITION + PLATFORM_HALF_SIZE
-}
+local PLATFORM_TELEPORT_HEIGHT = 3  -- Teleport above platform
+local PLATFORM_CHECK_INTERVAL = 5  -- Check every 5 seconds (not constantly)
+local PLATFORM_RADIUS = 15  -- 15 stud radius from center covers 20x20 platform
 
 -- State management
 local State = {
@@ -75,8 +69,9 @@ local State = {
     lastPositionCheck = 0,
     positionCheckInterval = 0.2,
     forcedTeleportInProgress = false,
-    bossPhaseOneDefeated = false,  -- Track first phase defeat
-    bossFinalPhaseDefeated = false  -- Track final phase defeat
+    bossPhaseOneDefeated = false,
+    bossFinalPhaseDefeated = false,
+    playerWasOnPlatformLastCheck = true  -- Assume player starts on platform
 }
 
 local cache = {
@@ -86,11 +81,12 @@ local cache = {
     lastPriorityCheck = 0
 }
 
--- Optimized platform position check
+-- Simple distance-based platform check
 local function isPositionInPlatform(position)
-    return position.X >= PLATFORM_BOUNDS.min.X and position.X <= PLATFORM_BOUNDS.max.X and
-           position.Y >= PLATFORM_BOUNDS.min.Y and position.Y <= PLATFORM_BOUNDS.max.Y and
-           position.Z >= PLATFORM_BOUNDS.min.Z and position.Z <= PLATFORM_BOUNDS.max.Z
+    if not position then return false end
+    -- Calculate horizontal distance from platform center (ignore Y difference)
+    local horizontalDistance = Vector3.new(position.X, 0, position.Z) - Vector3.new(PLATFORM_POSITION.X, 0, PLATFORM_POSITION.Z)
+    return horizontalDistance.Magnitude <= PLATFORM_RADIUS
 end
 
 -- Optimized player position getter with caching
@@ -208,21 +204,34 @@ local function teleportToPlatform()
 end
 
 local function checkAndReturnToPlatform()
+    local now = tick()
+    if now - State.lastPlatformCheck < PLATFORM_CHECK_INTERVAL then
+        return
+    end
+    
+    State.lastPlatformCheck = now
     local playerPos = getCachedPlayerPosition()
     if not playerPos then return end
     
-    if not isPositionInPlatform(playerPos) and not State.forcedTeleportInProgress then
+    -- Check if player is on platform
+    local onPlatform = isPositionInPlatform(playerPos)
+    
+    -- Only teleport if player was on platform before and now isn't
+    if not onPlatform and State.playerWasOnPlatformLastCheck and not State.forcedTeleportInProgress then
+        print("Player moved off platform, teleporting back...")
         State.forcedTeleportInProgress = true
         
         local char = player.Character
         if not char then 
             State.forcedTeleportInProgress = false
+            State.playerWasOnPlatformLastCheck = false
             return 
         end
         
         local hrp = char:FindFirstChild("HumanoidRootPart")
         if not hrp then 
             State.forcedTeleportInProgress = false
+            State.playerWasOnPlatformLastCheck = false
             return 
         end
         
@@ -238,6 +247,9 @@ local function checkAndReturnToPlatform()
         tween:Play()
         
         State.forcedTeleportInProgress = false
+        State.playerWasOnPlatformLastCheck = true
+    else
+        State.playerWasOnPlatformLastCheck = onPlatform
     end
 end
 
@@ -337,7 +349,7 @@ local function findEnemies()
                             TargetPart = targetPart,
                             Position = targetPart.Position,
                             Name = enemyName,
-                            Priority = PRIORITY_ENEMIES[enemyName] or 99, -- Lower number = higher priority
+                            Priority = PRIORITY_ENEMIES[enemyName] or 99,
                             LastSeen = now,
                             IsHellfireMeteor = enemyName == "Hellfire Meteor",
                             IsLordUmberhallow = enemyName == "Lord Umberhallow" or enemyName == "Lord Umberhallow, The Infernal Insurrectionist",
@@ -823,7 +835,7 @@ local function farmingLoop()
     local lastTeleportCheck = 0
     local teleportCheckInterval = 1
     local lastPlatformCheck = 0
-    local platformCheckInterval = 2  -- Check less frequently
+    local platformCheckInterval = 5  -- Check less frequently
     
     while State.isRunning and not State.bossCompleted do
         local now = tick()
@@ -940,6 +952,7 @@ local function onCharacterAdded(character)
     
     State.shootingEnabled = true
     State.shootingErrors = 0
+    State.playerWasOnPlatformLastCheck = true  -- Reset when character spawns
 end
 
 local function initialize()
@@ -1024,7 +1037,7 @@ return {
     
     GetStatus = function()
         local playerPos = getCachedPlayerPosition()
-        local onPlatform = playerPos and isPositionInPlatform(playerPos)
+        local onPlatform = isPositionInPlatform(playerPos)
         local bossStatus = checkBossStatus()
         
         return {
