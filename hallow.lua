@@ -37,7 +37,7 @@ local AUTOTELEPORT_PLACE_ID = 8811271345
 local PLATFORM_POSITION = Vector3.new(-13, 1079, -277)
 local PLATFORM_SIZE = Vector3.new(20, 5, 20)  -- 20x20 platform
 local PLATFORM_TELEPORT_HEIGHT = 5  -- Teleport above platform
-local PLATFORM_CHECK_INTERVAL = 0.5  -- Optimized check interval
+local PLATFORM_CHECK_INTERVAL = 2  -- Check less frequently
 
 -- Pre-calculate platform bounds for optimized position checking
 local PLATFORM_HALF_SIZE = PLATFORM_SIZE / 2
@@ -74,8 +74,10 @@ local State = {
     lastPlatformCheck = 0,
     lastPlayerPosition = nil,
     lastPositionCheck = 0,
-    positionCheckInterval = 0.2,  -- Optimized position checking
-    forcedTeleportInProgress = false
+    positionCheckInterval = 0.2,
+    forcedTeleportInProgress = false,
+    bossPhaseOneDefeated = false,  -- Track first phase defeat
+    bossFinalPhaseDefeated = false  -- Track final phase defeat
 }
 
 local cache = {
@@ -206,48 +208,38 @@ local function teleportToPlatform()
     tween:Play()
 end
 
-local function forceTeleportToPlatform()
-    if State.forcedTeleportInProgress then return end
-    
-    State.forcedTeleportInProgress = true
-    
-    local char = player.Character
-    if not char then 
-        State.forcedTeleportInProgress = false
-        return 
-    end
-    
-    local hrp = char:FindFirstChild("HumanoidRootPart")
-    if not hrp then 
-        State.forcedTeleportInProgress = false
-        return 
-    end
-    
-    -- Ensure platform exists
-    if not State.platformCreated then
-        createPlatform()
-    end
-    
-    -- Teleport back to platform
-    local tweenInfo = TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-    local targetCFrame = CFrame.new(PLATFORM_POSITION + Vector3.new(0, PLATFORM_TELEPORT_HEIGHT, 0))
-    local tween = TweenService:Create(hrp, tweenInfo, {CFrame = targetCFrame})
-    tween:Play()
-    
-    State.forcedTeleportInProgress = false
-end
-
-local function checkPlayerOnPlatform()
-    local now = tick()
-    if now - State.lastPlatformCheck < PLATFORM_CHECK_INTERVAL then
-        return false
-    end
-    
-    State.lastPlatformCheck = now
+local function checkAndReturnToPlatform()
     local playerPos = getCachedPlayerPosition()
-    if not playerPos then return false end
+    if not playerPos then return end
     
-    return isPositionInPlatform(playerPos)
+    if not isPositionInPlatform(playerPos) and not State.forcedTeleportInProgress then
+        State.forcedTeleportInProgress = true
+        
+        local char = player.Character
+        if not char then 
+            State.forcedTeleportInProgress = false
+            return 
+        end
+        
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if not hrp then 
+            State.forcedTeleportInProgress = false
+            return 
+        end
+        
+        -- Ensure platform exists
+        if not State.platformCreated then
+            createPlatform()
+        end
+        
+        -- Teleport back to platform
+        local tweenInfo = TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        local targetCFrame = CFrame.new(PLATFORM_POSITION + Vector3.new(0, PLATFORM_TELEPORT_HEIGHT, 0))
+        local tween = TweenService:Create(hrp, tweenInfo, {CFrame = targetCFrame})
+        tween:Play()
+        
+        State.forcedTeleportInProgress = false
+    end
 end
 
 local function isPlayerAlive()
@@ -353,7 +345,7 @@ local function findEnemies()
                             IsGrudgefulPuppet = enemyName == "Grudgeful Puppet"
                         }
                         
-                        -- Track boss spawning
+                        -- Track boss spawning (only count if alive)
                         if enemyData.IsLordUmberhallow then
                             State.bossHasSpawned = true
                         end
@@ -665,35 +657,63 @@ local function equipSuspiciousInvitation()
     return false
 end
 
-local function checkBossDead()
-    -- Check if Lord Umberhallow (both phases) are completely gone from workspace
-    local lordUmberhallow = workspace:FindFirstChild("Lord Umberhallow")
-    local lordUmberhallowInfernal = workspace:FindFirstChild("Lord Umberhallow, The Infernal Insurrectionist")
+local function checkBossStatus()
+    -- Check both boss phases
+    local lordUmberhallowPhase1 = workspace:FindFirstChild("Lord Umberhallow")
+    local lordUmberhallowPhase2 = workspace:FindFirstChild("Lord Umberhallow, The Infernal Insurrectionist")
     
-    if not lordUmberhallow and not lordUmberhallowInfernal then
-        -- Both phases removed from workspace (boss completely dead)
-        State.bossHasSpawned = false
+    -- Track phase transitions
+    if lordUmberhallowPhase2 then
+        -- Second phase exists - boss is in final phase
+        local humanoid = lordUmberhallowPhase2:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            if humanoid.Health <= 0 then
+                -- Final phase is dead
+                if not State.bossFinalPhaseDefeated then
+                    State.bossFinalPhaseDefeated = true
+                    State.bossDefeatedTime = tick()
+                    print("Final boss phase defeated!")
+                end
+                return "final_phase_dead"
+            else
+                -- Final phase is still alive
+                return "final_phase_alive"
+            end
+        end
+    elseif lordUmberhallowPhase1 then
+        -- First phase exists
+        local humanoid = lordUmberhallowPhase1:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            if humanoid.Health <= 0 then
+                -- First phase is dead
+                if not State.bossPhaseOneDefeated then
+                    State.bossPhaseOneDefeated = true
+                    print("First boss phase defeated, waiting for second phase...")
+                end
+                return "first_phase_dead"
+            else
+                -- First phase is alive
+                return "first_phase_alive"
+            end
+        end
+    else
+        -- No boss found in workspace
+        if State.bossPhaseOneDefeated or State.bossFinalPhaseDefeated then
+            return "completely_gone"
+        end
+        return "not_spawned"
+    end
+    
+    return "unknown"
+end
+
+local function checkIfBossCompletelyGone()
+    -- Only trigger teleport if the final phase was completely removed from workspace
+    local bossStatus = checkBossStatus()
+    
+    if bossStatus == "completely_gone" and State.bossFinalPhaseDefeated then
+        -- Final phase was defeated and completely removed from workspace
         return true
-    end
-    
-    -- Check if either phase still exists and is alive
-    if lordUmberhallowInfernal then
-        -- Check second phase (this is the final phase)
-        local humanoid = lordUmberhallowInfernal:FindFirstChildOfClass("Humanoid")
-        if humanoid and humanoid.Health <= 0 then
-            -- Second phase is dead (final defeat)
-            return true
-        end
-        return false
-    end
-    
-    if lordUmberhallow then
-        -- Check first phase
-        local humanoid = lordUmberhallow:FindFirstChildOfClass("Humanoid")
-        if humanoid and humanoid.Health <= 0 then
-            -- First phase is dead (might transition to second phase)
-            return false  -- Don't trigger teleport yet, wait for second phase
-        end
     end
     
     return false
@@ -804,7 +824,7 @@ local function farmingLoop()
     local lastTeleportCheck = 0
     local teleportCheckInterval = 1
     local lastPlatformCheck = 0
-    local platformCheckInterval = 0.5
+    local platformCheckInterval = 2  -- Check less frequently
     
     while State.isRunning and not State.bossCompleted do
         local now = tick()
@@ -845,32 +865,28 @@ local function farmingLoop()
                 break
             end
             
-            -- Check if player is on platform, if not teleport back
+            -- Check if player is on platform, if not teleport back (less frequent check)
             if now - lastPlatformCheck > platformCheckInterval then
-                local onPlatform = checkPlayerOnPlatform()
-                if not onPlatform and not State.forcedTeleportInProgress then
-                    forceTeleportToPlatform()
-                end
+                checkAndReturnToPlatform()
                 lastPlatformCheck = now
             end
             
             if now - lastBossCheck > bossCheckInterval then
-                local bossDead = checkBossDead()
+                local bossGone = checkIfBossCompletelyGone()
                 
-                if bossDead and State.bossHasSpawned and not State.bossCompleted and not State.teleportTimerStarted then
-                    -- Boss is dead (second phase), start 5-second timer for teleport
+                if bossGone and State.bossHasSpawned and not State.bossCompleted and not State.teleportTimerStarted then
+                    -- Boss final phase is completely gone from workspace, start 5-second timer for teleport
                     State.bossHasSpawned = false
                     State.waitingForTeleport = true
                     State.teleportTimerStarted = true
-                    State.bossDefeatedTime = now
-                    print("Lord Umberhallow defeated. Starting 5-second timer for dungeon teleport...")
+                    print("Lord Umberhallow, The Infernal Insurrectionist completely defeated. Starting 5-second timer for dungeon teleport...")
                 end
                 
                 lastBossCheck = now
             end
             
             if State.waitingForTeleport then
-                -- Check if 5 seconds have passed since boss died
+                -- Check if 5 seconds have passed since boss was completely gone
                 if now - lastTeleportCheck > teleportCheckInterval then
                     local timeSinceBossDefeated = now - State.bossDefeatedTime
                     
@@ -995,8 +1011,8 @@ return {
     
     EquipTool = equipTool,
     
-    ForceTeleportToPlatform = function()
-        forceTeleportToPlatform()
+    ForceReturnToPlatform = function()
+        checkAndReturnToPlatform()
     end,
     
     AddIgnoreEnemy = function(enemyName)
@@ -1010,10 +1026,14 @@ return {
     GetStatus = function()
         local playerPos = getCachedPlayerPosition()
         local onPlatform = playerPos and isPositionInPlatform(playerPos)
+        local bossStatus = checkBossStatus()
         
         return {
             BossSpawned = State.bossHasSpawned,
             BossCompleted = State.bossCompleted,
+            BossStatus = bossStatus,
+            BossPhaseOneDefeated = State.bossPhaseOneDefeated,
+            BossFinalPhaseDefeated = State.bossFinalPhaseDefeated,
             CurrentTarget = State.currentTarget and State.currentTarget.Name or "None",
             AutoTeleportTriggered = State.autoTeleportTriggered,
             CurrentPlaceId = game.PlaceId,
