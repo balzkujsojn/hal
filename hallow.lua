@@ -23,10 +23,9 @@ local IGNORE_ENEMIES = {
 
 -- Priority enemies in order (1 = highest priority)
 local PRIORITY_ENEMIES = {
-    ["Hellfire Meteor"] = 1,
-    ["Lord Umberhallow"] = 2,
-    ["Lord Umberhallow, The Infernal Insurrectionist"] = 2,  -- Same priority as first phase
-    ["Grudgeful Puppet"] = 3
+    ["Lord Umberhallow"] = 1,
+    ["Lord Umberhallow, The Infernal Insurrectionist"] = 1,  -- Same priority as first phase
+    ["Grudgeful Puppet"] = 2
 }
 
 -- Place IDs
